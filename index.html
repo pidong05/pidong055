@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple Integration Calculator</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        body, html {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            overflow: hidden;
+            background-color: #f5f5f5;
+        }
+        #app-container {
+            display: flex;
+            height: 100vh;
+            width: 100vw;
+        }
+        #sidebar {
+            width: 350px;
+            background: #ffffff;
+            box-shadow: 2px 0 10px rgba(0,0,0,0.1);
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            z-index: 10;
+        }
+        h2 {
+            margin-top: 0;
+            color: #333;
+            font-size: 1.3rem;
+            border-bottom: 2px solid #3182ce;
+            padding-bottom: 8px;
+        }
+        .input-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        label {
+            font-size: 0.85rem;
+            color: #666;
+            font-weight: 600;
+        }
+        input {
+            padding: 10px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            font-size: 1rem;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        input:focus {
+            border-color: #3182ce;
+        }
+        .bounds-group {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+        #result-box {
+            margin-top: auto;
+            background: #ebf8ff;
+            border: 1px solid #bee3f8;
+            padding: 15px;
+            border-radius: 6px;
+        }
+        #integral-notation {
+            font-style: italic;
+            font-size: 1.1rem;
+            margin-bottom: 8px;
+            color: #2b6cb0;
+        }
+        #integral-value {
+            font-size: 1.4rem;
+            font-weight: bold;
+            color: #2b6cb0;
+        }
+        #error-msg {
+            color: #e53e3e;
+            font-size: 0.85rem;
+            min-height: 1.2rem;
+        }
+        #canvas-container {
+            flex-grow: 1;
+            position: relative;
+            background: #fafafa;
+        }
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+        .hint {
+            font-size: 0.75rem;
+            color: #888;
+        }
+    </style>
+</head>
+<body>
+
+<div id="app-container">
+    <div id="sidebar">
+        <h2>Integration Calculator</h2>
+        
+        <div class="input-group">
+            <label for="function-input">Function f(x)</label>
+            <input type="text" id="function-input" value="x^2 - 2*x" placeholder="e.g., x^2, sin(x), Math.exp(x)">
+            <span class="hint">Use JavaScript syntax (e.g., Math.sin(x), x*x) or simple standard math expression rules.</span>
+        </div>
+
+        <div class="bounds-group">
+            <div class="input-group">
+                <label for="bound-a">Lower Bound (a)</label>
+                <input type="number" id="bound-a" value="0" step="0.5">
+            </div>
+            <div class="input-group">
+                <label for="bound-b">Upper Bound (b)</label>
+                <input type="number" id="bound-b" value="3" step="0.5">
+            </div>
+        </div>
+
+        <div id="error-msg"></div>
+
+        <div id="result-box">
+            <div id="integral-notation">∫<sub>a</sub><sup>b</sup> f(x) dx =</div>
+            <div id="integral-value">0.00</div>
+        </div>
+    </div>
+
+    <div id="canvas-container">
+        <canvas id="graphCanvas"></canvas>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('graphCanvas');
+    const ctx = canvas.getContext('2d');
+    const functionInput = document.getElementById('function-input');
+    const boundAInput = document.getElementById('bound-a');
+    const boundBInput = document.getElementById('bound-b');
+    const valueDisplay = document.getElementById('integral-value');
+    const notationDisplay = document.getElementById('integral-notation');
+    const errorDisplay = document.getElementById('error-msg');
+
+    // Graph configuration variables
+    let scaleX = 40; // Pixels per unit
+    let scaleY = 40; 
+    let originX = 0; // Configured dynamically on resize
+    let originY = 0; 
+
+    // Resize canvas dynamically to match window size
+    function resizeCanvas() {
+        canvas.width = canvas.parentElement.clientWidth;
+        canvas.height = canvas.parentElement.clientHeight;
+        originX = canvas.width / 2;
+        originY = canvas.height / 2;
+        draw();
+    }
+    window.addEventListener('resize', resizeCanvas);
+
+    // Converts human shortcuts to proper evaluation code
+    function parseFunctionString(str) {
+        let parsed = str
+            .replace(/\^/g, '**') // Allow standard powers
+            // Replace basic math constants/functions with Math object equivalents
+            .replace(/\b(sin|cos|tan|exp|log|sqrt|pi|e)\b/gi, function(match) {
+                if (match.toLowerCase() === 'pi') return 'Math.PI';
+                if (match.toLowerCase() === 'e') return 'Math.E';
+                return 'Math.' + match.toLowerCase();
+            });
+        return parsed;
+    }
+
+    // Safely evaluates the function input string at point X
+    function evaluateFunction(x, parsedExpression) {
+        try {
+            // Create an isolated function context evaluating the string
+            const evalFunc = new Function('x', `return ${parsedExpression};`);
+            const res = evalFunc(x);
+            if (isNaN(res) || !isFinite(res)) return null;
+            return res;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // Numerical integration via Trapezoidal Rule
+    function calculateIntegral(parsedExpr, a, b) {
+        const segments = 1000;
+        const h = (b - a) / segments;
+        let sum = 0;
+
+        let fa = evaluateFunction(a, parsedExpr);
+        let fb = evaluateFunction(b, parsedExpr);
+        
+        if (fa === null || fb === null) return NaN;
+        
+        sum += 0.5 * (fa + fb);
+
+        for (let i = 1; i < segments; i++) {
+            let x = a + i * h;
+            let fx = evaluateFunction(x, parsedExpr);
+            if (fx === null) return NaN;
+            sum += fx;
+        }
+
+        return sum * h;
+    }
+
+    // Primary Render Loop
+    function draw() {
+        // Clear canvas
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        errorDisplay.innerText = "";
+
+        const exprInput = functionInput.value;
+        const parsedExpr = parseFunctionString(exprInput);
+        const a = parseFloat(boundAInput.value);
+        const b = parseFloat(boundBInput.value);
+
+        // Validation Check
+        if (isNaN(a) || isNaN(b)) {
+            errorDisplay.innerText = "Please enter valid numeric bounds.";
+            return;
+        }
+
+        // Test math string
+        if (evaluateFunction(0, parsedExpr) === null && evaluateFunction(1, parsedExpr) === null) {
+            errorDisplay.innerText = "Invalid mathematical function string.";
+            valueDisplay.innerText = "Error";
+            return;
+        }
+
+        // 1. Draw Grid System
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1;
+        
+        // Vertical lines
+        for (let x = originX % scaleX; x < canvas.width; x += scaleX) {
+            ctx.beginPath();
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, canvas.height);
+            ctx.stroke();
+        }
+        // Horizontal lines
+        for (let y = originY % scaleY; y < canvas.height; y += scaleY) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(canvas.width, y);
+            ctx.stroke();
+        }
+
+        // 2. Draw Main Axes
+        ctx.strokeStyle = '#4a5568';
+        ctx.lineWidth = 2;
+        // X Axis
+        ctx.beginPath();
+        ctx.moveTo(0, originY);
+        ctx.lineTo(canvas.width, originY);
+        ctx.stroke();
+        // Y Axis
+        ctx.beginPath();
+        ctx.moveTo(originX, 0);
+        ctx.lineTo(originX, canvas.height);
+        ctx.stroke();
+
+        // 3. Shade Definite Integral Area 
+        // Maps the interval [a, b] directly to the Canvas coordinate plane
+        let startXPix = originX + a * scaleX;
+        let endXPix = originX + b * scaleX;
+
+        ctx.fillStyle = 'rgba(49, 130, 206, 0.3)'; // Highlight color
+        ctx.beginPath();
+        
+        let initialStep = true;
+        for (let pixelX = Math.max(0, startXPix); pixelX <= Math.min(canvas.width, endXPix); pixelX++) {
+            let mathX = (pixelX - originX) / scaleX;
+            let mathY = evaluateFunction(mathX, parsedExpr);
+
+            if (mathY !== null) {
+                let pixelY = originY - mathY * scaleY;
+                if (initialStep) {
+                    ctx.moveTo(pixelX, originY);
+                    ctx.lineTo(pixelX, pixelY);
+                    initialStep = false;
+                } else {
+                    ctx.lineTo(pixelX, pixelY);
+                }
+            }
+        }
+        ctx.lineTo(Math.min(canvas.width, endXPix), originY);
+        ctx.closePath();
+        ctx.fill();
+
+        // 4. Draw the actual function line
+        ctx.strokeStyle = '#3182ce';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        
+        let startedLine = false;
+        for (let pixelX = 0; pixelX < canvas.width; pixelX++) {
+            let mathX = (pixelX - originX) / scaleX;
+            let mathY = evaluateFunction(mathX, parsedExpr);
+
+            if (mathY !== null) {
+                let pixelY = originY - mathY * scaleY;
+                if (!startedLine) {
+                    ctx.moveTo(pixelX, pixelY);
+                    startedLine = true;
+                } else {
+                    ctx.lineTo(pixelX, pixelY);
+                }
+            } else {
+                startedLine = false; // Break path line if evaluated to null
+            }
+        }
+        ctx.stroke();
+
+        // 5. Update numerical UI sidebar details
+        let totalArea = calculateIntegral(parsedExpr, a, b);
+        if (isNaN(totalArea)) {
+            valueDisplay.innerText = "Undefined";
+        } else {
+            notationDisplay.innerHTML = `∫<sub>${a}</sub><sup>${b}</sup> (${exprInput}) dx =`;
+            valueDisplay.innerText = totalArea.toFixed(4);
+        }
+    }
+
+    // Attach interaction listeners
+    functionInput.addEventListener('input', draw);
+    boundAInput.addEventListener('input', draw);
+    boundBInput.addEventListener('input', draw);
+
+    // Initial load configurations
+    resizeCanvas();
+</script>
+
+</body>
+</html>
